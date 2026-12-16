@@ -39,10 +39,14 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
+          # macOS runners often queue for a long time, so cross-compile on
+          # Linux with cargo-zigbuild (Zig acts as the Mach-O linker).
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: ubuntu-latest
+            zig: true
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: ubuntu-latest
+            zig: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -70,8 +74,19 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zig
+        with:
+          version: 0.17.1
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.zig
+        with:
+          tool: cargo-zigbuild@0.25.0
+
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked --target ${{ matrix.target }}
 
       - name: Package (unix)
         if: runner.os != 'Windows'
