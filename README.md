@@ -55,6 +55,13 @@ them:
   earlier date than you left (marked `↺`).
 - Food cost is the per-day amount multiplied by the number of nights.
 
+## Remembered costs
+
+Each trip remembers the accommodation and food costs you last entered for a
+location (place and time zone), even if you delete the stop. When you add a
+stop at the same location, the form fills them in for you to keep or change.
+They are only copied: changing one stop's costs never affects another stop.
+
 ## Storage
 
 There is one JSON file per trip in `~/.wander/`. Set `WANDER_HOME` to use a

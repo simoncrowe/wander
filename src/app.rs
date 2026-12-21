@@ -148,7 +148,8 @@ impl App {
         });
     }
 
-    fn show_trip(&mut self, id: String, trip: Trip) {
+    fn show_trip(&mut self, id: String, mut trip: Trip) {
+        trip.remember_existing_costs();
         let selected = (!trip.stops.is_empty()).then_some(0);
         self.screen = Screen::Trip(TripView {
             id,
@@ -360,16 +361,29 @@ impl App {
                 }
             },
             Modal::Stop { index, form } => match form.handle_key(key) {
-                FormEvent::None => Some(modal),
+                FormEvent::None => {
+                    if index.is_none()
+                        && let Screen::Trip(view) = &self.screen
+                    {
+                        suggest_costs(form, &view.trip);
+                    }
+                    Some(modal)
+                }
                 FormEvent::Cancel => None,
                 FormEvent::Submit => {
                     let Screen::Trip(view) = &mut self.screen else {
                         return None;
                     };
                     let existing = index.map(|i| view.trip.stops[i].clone());
-                    let Some(stop) = parse_stop_form(form, existing) else {
+                    let Some(stop) = parse_stop_form(form, existing.clone()) else {
                         return Some(modal);
                     };
+                    // Editing something else about a stop mustn't replace
+                    // costs entered more recently at another one.
+                    let costs = stop.daily_costs();
+                    if existing.is_none_or(|old| old.daily_costs() != costs) {
+                        view.trip.remember_costs(costs);
+                    }
                     let at = match *index {
                         Some(i) => {
                             view.trip.stops[i] = stop;
@@ -467,14 +481,28 @@ fn trip_form(today: Date, trip: Option<&Trip>) -> Form {
     .with_zone_lookup(TRIP_HOME, TRIP_HOME_ZONE)
 }
 
+/// An amount as form text; zero is left blank.
+fn money(d: Decimal) -> String {
+    if d.is_zero() {
+        String::new()
+    } else {
+        d.normalize().to_string()
+    }
+}
+
+/// Fill in the daily costs remembered for the location in a new stop's form,
+/// or clear them again if the location no longer matches.
+fn suggest_costs(form: &mut Form, trip: &Trip) {
+    let (accommodation, food) = trip
+        .costs_at(form.value(STOP_PLACE), form.value(STOP_ZONE))
+        .map_or_else(Default::default, |c| {
+            (money(c.accommodation_per_night), money(c.food_per_day))
+        });
+    form.suggest(STOP_ACCOMMODATION, &accommodation);
+    form.suggest(STOP_FOOD, &food);
+}
+
 fn stop_form(stop: Option<&Stop>) -> Form {
-    let money = |d: Decimal| {
-        if d.is_zero() {
-            String::new()
-        } else {
-            d.normalize().to_string()
-        }
-    };
     let travel = stop.and_then(|s| s.travel.as_ref());
     let depart = travel
         .and_then(|t| t.depart_local)
@@ -850,6 +878,113 @@ mod tests {
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(app.store.load("trip").unwrap().stops.len(), 1);
         assert_eq!(view(&app).table.selected(), Some(0));
+    }
+
+    /// Open the new stop form and type a place, leaving the form open.
+    fn start_stop(app: &mut App, place: &str) {
+        press(app, KeyCode::Char('a'));
+        type_text(app, place);
+    }
+
+    /// From the place field, move to accommodation and set both daily costs.
+    fn set_costs(app: &mut App, accommodation: &str, food: &str) {
+        for _ in 0..STOP_ACCOMMODATION {
+            press(app, KeyCode::Tab);
+        }
+        set_field(app, accommodation);
+        press(app, KeyCode::Tab);
+        set_field(app, food);
+    }
+
+    fn form_costs(app: &App) -> (&str, &str) {
+        let Some(Modal::Stop { form, .. }) = &app.modal else {
+            panic!("form closed")
+        };
+        (form.value(STOP_ACCOMMODATION), form.value(STOP_FOOD))
+    }
+
+    fn stop_costs(app: &App) -> Vec<(Decimal, Decimal)> {
+        let stops = &view(app).trip.stops;
+        stops
+            .iter()
+            .map(|s| (s.accommodation_per_night, s.food_per_day))
+            .collect()
+    }
+
+    #[test]
+    fn daily_costs_are_reused_after_deleting_a_stop() {
+        let (_dir, mut app) = app();
+        create_trip(&mut app, "Trip");
+        start_stop(&mut app, "Tokyo");
+        set_costs(&mut app, "120", "40.5");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(view(&app).trip.stops.is_empty());
+
+        // The memory is saved with the trip.
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Enter);
+        start_stop(&mut app, "tokyo");
+        assert_eq!(form_costs(&app), ("120", "40.5"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(stop_costs(&app), [(dec!(120), dec!(40.5))]);
+    }
+
+    #[test]
+    fn reused_daily_costs_are_independent_copies() {
+        let (_dir, mut app) = app();
+        create_trip(&mut app, "Trip");
+        start_stop(&mut app, "Tokyo");
+        set_costs(&mut app, "120", "40");
+        press(&mut app, KeyCode::Enter);
+        start_stop(&mut app, "Tokyo");
+        set_costs(&mut app, "200", "");
+        press(&mut app, KeyCode::Enter);
+        let expected = [(dec!(120), dec!(40)), (dec!(200), dec!(0))];
+        assert_eq!(stop_costs(&app), expected);
+
+        // Saving the first stop with its costs unchanged keeps the newer ones.
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        start_stop(&mut app, "Tokyo");
+        assert_eq!(form_costs(&app), ("200", "40"));
+    }
+
+    #[test]
+    fn suggested_costs_follow_the_place_but_not_over_typed_ones() {
+        let (_dir, mut app) = app();
+        create_trip(&mut app, "Trip");
+        start_stop(&mut app, "Paris");
+        set_costs(&mut app, "90", "30");
+        press(&mut app, KeyCode::Enter);
+
+        start_stop(&mut app, "Paris");
+        assert_eq!(form_costs(&app), ("90", "30"));
+        type_text(&mut app, " Nord");
+        assert_eq!(form_costs(&app), ("", ""));
+        set_costs(&mut app, "75", "");
+        for _ in 0..STOP_FOOD {
+            press(&mut app, KeyCode::BackTab);
+        }
+        set_field(&mut app, "Paris");
+        assert_eq!(form_costs(&app), ("75", "30"));
+    }
+
+    #[test]
+    fn costs_in_older_trip_files_are_remembered() {
+        let (_dir, mut app) = app();
+        let mut trip = Trip::new("Old", date!(2027 - 03 - 01), "EUR");
+        let mut stop = Stop::new("Tokyo", 2);
+        stop.timezone = "Asia/Tokyo".into();
+        stop.food_per_day = dec!(40);
+        trip.stops.push(stop);
+        app.show_trip("old".into(), trip);
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+        start_stop(&mut app, "Tokyo");
+        assert_eq!(form_costs(&app), ("", "40"));
     }
 
     #[test]
