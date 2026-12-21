@@ -82,6 +82,8 @@ pub struct Field {
     pub label: &'static str,
     pub hint: &'static str,
     pub input: Input,
+    /// Whether the user has changed the value, rather than it being filled in.
+    edited: bool,
 }
 
 impl Field {
@@ -90,6 +92,7 @@ impl Field {
             label,
             hint,
             input: Input::new(value),
+            edited: false,
         }
     }
 }
@@ -212,6 +215,14 @@ impl Form {
         self.fields[index].input.value().trim()
     }
 
+    /// Fill in a field on the user's behalf, unless they have edited it.
+    pub fn suggest(&mut self, index: usize, value: &str) {
+        let field = &mut self.fields[index];
+        if !field.edited && field.input.value() != value {
+            field.input.set(value);
+        }
+    }
+
     /// Report a validation error and move focus to the offending field.
     pub fn fail(&mut self, index: usize, message: impl Into<String>) {
         self.focus = index;
@@ -232,7 +243,10 @@ impl Form {
                 self.cycle_pick(false)
             }
             _ => {
-                if self.fields[self.focus].input.handle_key(key) {
+                let field = &mut self.fields[self.focus];
+                let before = field.input.value().to_owned();
+                if field.input.handle_key(key) {
+                    field.edited |= field.input.value() != before;
                     self.error = None;
                     match &mut self.lookup {
                         Some(l) if l.place == self.focus => self.place_changed(),

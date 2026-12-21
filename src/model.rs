@@ -67,6 +67,26 @@ pub struct Trip {
     #[serde(default = "utc")]
     pub home_timezone: String,
     pub stops: Vec<Stop>,
+    /// Daily costs last entered at each location, kept after its stops are
+    /// deleted. Only copied into new stops, never linked to existing ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remembered_costs: Vec<DailyCosts>,
+}
+
+/// Daily costs remembered for a location. Zero means nothing was entered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DailyCosts {
+    pub place: String,
+    /// Tells apart places that share a name, e.g. Portland.
+    pub timezone: String,
+    pub accommodation_per_night: Decimal,
+    pub food_per_day: Decimal,
+}
+
+impl DailyCosts {
+    fn is_for(&self, place: &str, timezone: &str) -> bool {
+        self.timezone == timezone && self.place.trim().to_lowercase() == place.trim().to_lowercase()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -182,6 +202,46 @@ impl Trip {
             home: String::new(),
             home_timezone: utc(),
             stops: Vec::new(),
+            remembered_costs: Vec::new(),
+        }
+    }
+
+    /// The daily costs remembered for a location, if any.
+    pub fn costs_at(&self, place: &str, timezone: &str) -> Option<&DailyCosts> {
+        self.remembered_costs
+            .iter()
+            .find(|c| c.is_for(place, timezone))
+    }
+
+    /// Remember daily costs for a location. A zero cost counts as not entered,
+    /// so it leaves any remembered value alone.
+    pub fn remember_costs(&mut self, costs: DailyCosts) {
+        if costs.accommodation_per_night.is_zero() && costs.food_per_day.is_zero() {
+            return;
+        }
+        let known = self
+            .remembered_costs
+            .iter_mut()
+            .find(|c| c.is_for(&costs.place, &costs.timezone));
+        let Some(known) = known else {
+            self.remembered_costs.push(costs);
+            return;
+        };
+        if !costs.accommodation_per_night.is_zero() {
+            known.accommodation_per_night = costs.accommodation_per_night;
+        }
+        if !costs.food_per_day.is_zero() {
+            known.food_per_day = costs.food_per_day;
+        }
+    }
+
+    /// Remember costs of stops saved before wander remembered them. Costs
+    /// already remembered take precedence.
+    pub fn remember_existing_costs(&mut self) {
+        let known = std::mem::take(&mut self.remembered_costs);
+        let from_stops: Vec<_> = self.stops.iter().map(Stop::daily_costs).collect();
+        for costs in from_stops.into_iter().chain(known) {
+            self.remember_costs(costs);
         }
     }
 
@@ -289,6 +349,16 @@ impl Stop {
             accommodation_per_night: Decimal::ZERO,
             food_per_day: Decimal::ZERO,
             travel: None,
+        }
+    }
+
+    /// A copy of the stop's location and daily costs.
+    pub fn daily_costs(&self) -> DailyCosts {
+        DailyCosts {
+            place: self.place.clone(),
+            timezone: self.timezone.clone(),
+            accommodation_per_night: self.accommodation_per_night,
+            food_per_day: self.food_per_day,
         }
     }
 
@@ -524,6 +594,29 @@ mod tests {
         assert_eq!(c.food, dec!(90));
         assert_eq!(c.travel, dec!(100));
         assert_eq!(c.total(), dec!(431.50));
+    }
+
+    #[test]
+    fn remembers_costs_by_location() {
+        let costs = |place: &str, tz: &str, accommodation, food| DailyCosts {
+            place: place.into(),
+            timezone: tz.into(),
+            accommodation_per_night: accommodation,
+            food_per_day: food,
+        };
+        let (west, east) = ("America/Los_Angeles", "America/New_York");
+        let mut trip = trip_with(date!(2026 - 03 - 01), "UTC", vec![]);
+        trip.remember_costs(costs("Portland", west, dec!(90), dec!(0)));
+        trip.remember_costs(costs("portland ", west, dec!(0), dec!(35)));
+        trip.remember_costs(costs("Salem", west, dec!(0), dec!(0)));
+
+        let known = trip.costs_at("PORTLAND", west).unwrap();
+        assert_eq!(
+            (known.accommodation_per_night, known.food_per_day),
+            (dec!(90), dec!(35))
+        );
+        assert!(trip.costs_at("Portland", east).is_none());
+        assert!(trip.costs_at("Salem", west).is_none());
     }
 
     #[test]
