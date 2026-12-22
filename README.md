@@ -6,6 +6,8 @@ Add stops, set how many nights you stay at each, put them in order, and record
 accommodation, food and travel costs. Give the trip a start date and wander
 works out every other date and shows them in a calendar.
 
+![A five-week Silk Road trip from Istanbul to Xi’an in wander, showing the list of stops, details for Kashgar and a colour-coded calendar](docs/screenshot.png)
+
 ```
 cargo run --release
 ```
