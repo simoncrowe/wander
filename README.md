@@ -8,8 +8,6 @@ works out every other date and shows them in a calendar.
 
 ![A five-week Silk Road trip from Istanbul to Xi’an in wander, showing the list of stops, details for Kashgar and a colour-coded calendar](docs/screenshot.png)
 
-![A four-week Trans-Siberian trip from Moscow to Vladivostok in wander, with nights on sleeper trains counted separately and shown in italics in the calendar](docs/screenshot-trans-siberian.png)
-
 ![A six-month Latin America trip from Mexico City to Valparaíso in wander, with month-long stays filling six months of the calendar](docs/screenshot-latin-america.png)
 
 ```
